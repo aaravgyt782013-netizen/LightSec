@@ -1,3 +1,5 @@
+import { listAudit } from './audit';
+import { CANARIES } from './canary';
 import { SIGNALS } from './signals';
 import type { Store } from './store';
 import type {
@@ -8,8 +10,10 @@ import type {
   DossierDetail,
   Stats,
   Trap,
+  TrapEvent,
   TrapWithStats,
 } from './types';
+import { maskDossier, vaultStats } from './vault';
 
 function dayKey(ts: number): string {
   return new Date(ts).toISOString().slice(0, 10);
@@ -18,11 +22,12 @@ function dayKey(ts: number): string {
 export async function getDashboardData(store: Store, opts?: { dossierLimit?: number; eventLimit?: number }): Promise<DashboardData> {
   const dossierLimit = opts?.dossierLimit ?? 400;
   const eventLimit = opts?.eventLimit ?? 120;
-  const [traps, dossiers, recentEvents, totalEvents] = await Promise.all([
+  const [traps, dossiers, recentEvents, totalEvents, audit] = await Promise.all([
     store.listTraps(),
     store.listDossiers(dossierLimit),
     store.listEvents(eventLimit),
     store.countEvents(),
+    listAudit(store, 60),
   ]);
   const now = Date.now();
 
@@ -125,14 +130,55 @@ export async function getDashboardData(store: Store, opts?: { dossierLimit?: num
   }
   const trapsWithStats = [...trapStats.values()].sort((a, b) => (b.lastHitAt ?? b.createdAt) - (a.lastHitAt ?? a.createdAt));
 
+  // Canary trap hit stats
+  const canaries = CANARIES.map((c) => {
+    const trap = traps.find((t) => t.slug === c.token);
+    return {
+      key: c.key,
+      label: c.label,
+      placement: c.placement,
+      path: `/c/${c.key}`,
+      hits: trap ? trap.views + trap.submissions || 0 : 0,
+      lastHitAt: trap && trapStats.get(trap.id)?.lastHitAt ? trapStats.get(trap.id)!.lastHitAt : null,
+    };
+  });
+
+  const sorted = dossiers.sort((a, b) => b.createdAt - a.createdAt);
+
   return {
     stats,
     traps: trapsWithStats,
-    dossiers: dossiers.sort((a, b) => b.createdAt - a.createdAt),
-    recentEvents,
+    // Dashboard payloads are JSON-serialised: captured credentials are masked here and
+    // only revealed on the server-rendered dossier page behind the dashboard lock.
+    dossiers: sorted.map(maskDossier),
+    recentEvents: recentEvents.map(stripEventCredentials),
     storage: store.kind,
     now,
+    vault: vaultStats(dossiers),
+    canaries,
+    audit,
   };
+}
+
+/** Removes any credential material from an event payload before it is serialised to JSON. */
+function stripEventCredentials(event: TrapEvent): TrapEvent {
+  const p = { ...(event.payload ?? {}) } as Record<string, unknown>;
+  let touched = false;
+  for (const key of ['secret', 'password', 'pass']) {
+    if (typeof p[key] === 'string' && p[key] !== '••••••••') {
+      p[key] = '••••••••';
+      touched = true;
+    }
+  }
+  if (typeof p.via === 'string' && p.via.startsWith('enc.')) {
+    p.identity = '••••••••';
+    touched = true;
+  }
+  if (typeof p.identity === 'string' && p.identity.length > 0 && /^enc\.v1\./.test(p.identity)) {
+    p.identity = '••••••••';
+    touched = true;
+  }
+  return touched ? { ...event, payload: p } : event;
 }
 
 export async function getDossierDetail(store: Store, id: string): Promise<DossierDetail | null> {
@@ -177,16 +223,13 @@ export async function getDossierDetail(store: Store, id: string): Promise<Dossie
         case 'leave':
           summary = `Left page after ${Math.round(Number(d.elapsedMs ?? 0) / 1000)}s`;
           break;
-        case 'trap':
-          summary = String(d.note ?? 'Honeytoken tripped');
-          break;
         default:
           break;
       }
       return { at: e.at, type: e.type, summary };
     });
 
-  return { dossier, events, trap, relatedIps, timeline };
+  return { dossier, events: events.map(stripEventCredentials), trap, relatedIps, timeline };
 }
 
 export async function listTrapsWithStats(store: Store): Promise<TrapWithStats[]> {

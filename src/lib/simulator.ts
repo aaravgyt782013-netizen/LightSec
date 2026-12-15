@@ -366,6 +366,11 @@ export async function runScenario(store: Store, scenarioId: string): Promise<{ s
     fingerprint: baseFp,
   };
 
+  // The simulator's fake bot is a direct HTTP client: if the trap has a
+  // proof-of-work gate on, it does NOT solve it — which is exactly what a
+  // naive stealer does, and should trigger `captcha-bypass`.
+  const captcha = trap.captcha ? { present: false } : undefined;
+
   for (const step of scenario.steps) {
     const res = await ingestEvent(store, fakeHeaders, {
       slug: trap.slug,
@@ -375,6 +380,7 @@ export async function runScenario(store: Store, scenarioId: string): Promise<{ s
       simulated: true,
       simIp: scenario.geo.ip,
       simGeoHints: { timezoneOffsetMin: scenario.tzOffsetMin },
+      captcha: step.type === 'submit' ? captcha : undefined,
     });
     results.push(res);
   }
@@ -398,6 +404,7 @@ export async function runScenario(store: Store, scenarioId: string): Promise<{ s
       simulated: true,
       simIp: scenario.geo.ip,
       simGeoHints: { timezoneOffsetMin: scenario.tzOffsetMin },
+      captcha: trap.captcha ? { present: false } : undefined,
     });
     results.push(res);
   }

@@ -19,6 +19,10 @@ const FAMILY: Record<SignalId, { label: string; color: string }> = {
   vm: { label: 'Device', color: DNA_COLORS.device },
   'small-screen': { label: 'Device', color: DNA_COLORS.device },
   'empty-ua': { label: 'Hygiene', color: DNA_COLORS.hygiene },
+  'ua-mismatch': { label: 'Identity', color: DNA_COLORS.identity },
+  'canvas-mismatch': { label: 'Identity', color: DNA_COLORS.identity },
+  'captcha-bypass': { label: 'Behaviour', color: DNA_COLORS.behavior },
+  canary: { label: 'Identity', color: DNA_COLORS.identity },
 };
 
 /**

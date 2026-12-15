@@ -29,6 +29,17 @@ export const signalFingerprintSchema = z
     baitRead: z.array(z.string().max(64)).max(20).optional(),
     baitCount: z.number().min(0).max(100).optional(),
     channel: z.string().max(32).optional(),
+    uaData: z
+      .object({
+        brands: z.array(z.string().max(80)).max(8).optional(),
+        mobile: z.boolean().optional(),
+        platform: z.string().max(40).optional(),
+      })
+      .optional()
+      .nullable(),
+    appVersion: z.string().max(300).optional(),
+    appName: z.string().max(80).optional(),
+    vendor: z.string().max(80).optional(),
   })
   .catchall(z.unknown());
 
@@ -44,11 +55,16 @@ export const createTrapSchema = z.object({
   decoyIdentity: z.string().max(64).optional(),
   decoyEmail: z.string().max(80).optional(),
   note: z.string().max(160).optional(),
+  captcha: z.boolean().optional(),
 });
 
 export const updateTrapSchema = z.object({
   active: z.boolean().optional(),
   label: z.string().max(60).optional(),
+  decoyIdentity: z.string().max(64).optional(),
+  decoyEmail: z.string().max(80).optional(),
+  note: z.string().max(160).optional(),
+  captcha: z.boolean().optional(),
 });
 
 export const alertConfigSchema = z.object({
@@ -61,6 +77,7 @@ export const alertConfigSchema = z.object({
     .or(z.literal('')),
   minRisk: z.number().int().min(0).max(100).optional(),
   enabled: z.boolean().optional(),
+  webhookSecret: z.string().max(200).optional().or(z.literal('')),
 });
 
 export const simulateSchema = z.object({

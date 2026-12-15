@@ -1,4 +1,4 @@
-import type { AlertConfig, AlertRecord, Dossier, Trap, TrapEvent } from '../types';
+import type { AlertConfig, AlertRecord, AuditRecord, Dossier, Trap, TrapEvent } from '../types';
 import type { Store } from './types';
 
 /**
@@ -41,6 +41,8 @@ const K = {
   trapSlugs: 'ls:trap:slugs',
   alerts: 'ls:alerts',
   alertConfig: 'ls:alertconfig',
+  audit: 'ls:audit',
+  meta: (key: string) => `ls:meta:${key}`,
 };
 
 const DOSSIER_TTL_SECONDS = 60 * 60 * 24 * 90; // 90 days
@@ -289,6 +291,35 @@ export function createKvStore(env: KvEnv): Store {
           }
         })
         .filter(Boolean) as AlertRecord[];
+    },
+
+    async addAudit(record) {
+      await pipeline([
+        ['LPUSH', K.audit, JSON.stringify(record)],
+        ['LTRIM', K.audit, 0, 499],
+      ]);
+    },
+
+    async listAudit(limit, cap = 500) {
+      const raw = await cmd(['LRANGE', K.audit, 0, Math.max(0, Math.min(limit, cap) - 1)]);
+      return (Array.isArray(raw) ? raw : [])
+        .map((r) => {
+          try {
+            return JSON.parse(String(r)) as AuditRecord;
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean) as AuditRecord[];
+    },
+
+    async getMeta(key) {
+      const raw = await cmd(['GET', K.meta(key)]);
+      return typeof raw === 'string' ? raw : raw === null || raw === undefined ? null : String(raw);
+    },
+
+    async setMeta(key, value) {
+      await cmd(['SET', K.meta(key), value]);
     },
   };
 }

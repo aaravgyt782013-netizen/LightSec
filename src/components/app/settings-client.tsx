@@ -9,6 +9,7 @@ import {
   Database,
   Info,
   Loader2,
+  KeyRound,
   Save,
   Shield,
   TestTube2,
@@ -36,6 +37,7 @@ export function SettingsClient({
   const router = useRouter();
   const [enabled, setEnabled] = useState(initialConfig.enabled !== false);
   const [webhookUrl, setWebhookUrl] = useState(initialConfig.webhookUrl ?? '');
+  const [webhookSecret, setWebhookSecret] = useState(initialConfig.webhookSecret ?? '');
   const [minRisk, setMinRisk] = useState(initialConfig.minRisk ?? 55);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -54,7 +56,7 @@ export function SettingsClient({
       const res = await fetch('/api/alerts', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled, webhookUrl: webhookUrl.trim(), minRisk }),
+        body: JSON.stringify({ enabled, webhookUrl: webhookUrl.trim(), minRisk, webhookSecret: webhookSecret.trim() }),
       });
       const json = (await res.json()) as { ok: boolean; error?: string };
       if (!res.ok || !json.ok) throw new Error(json.error || 'Could not save settings');
@@ -198,6 +200,31 @@ export function SettingsClient({
                   <span className={cn('text-[11px]', testResult.ok ? 'text-mist-300' : 'text-[#ffb3c1]')}>{testResult.message}</span>
                 )}
               </div>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-mist-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5 text-violet-glow" />
+                  Webhook signing secret (optional)
+                </span>
+              </label>
+              <input
+                value={webhookSecret}
+                onChange={(e) => setWebhookSecret(e.target.value)}
+                className="input font-mono text-xs"
+                placeholder="long random string — enables X-LightSec-Signature"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <p className="mt-1.5 text-[11px] leading-relaxed text-mist-400">
+                When set, every alert delivery includes{' '}
+                <code className="font-mono text-[10px] text-mist-200">X-LightSec-Signature: sha256=&lt;hmac&gt;</code> —
+                an HMAC-SHA256 of the raw body keyed with this secret, so your receiver can verify the alert really
+                came from LightSec. Also sent as{' '}
+                <code className="font-mono text-[10px] text-mist-200">X-LightSec-Timestamp</code>.
+              </p>
             </div>
 
             {error && (

@@ -64,7 +64,11 @@ export type SignalId =
   | 'first-visit-stealer'
   | 'tor'
   | 'empty-ua'
-  | 'headless-ua';
+  | 'headless-ua'
+  | 'ua-mismatch'
+  | 'canvas-mismatch'
+  | 'captcha-bypass'
+  | 'canary';
 
 export interface SignalDef {
   id: SignalId;
@@ -178,6 +182,8 @@ export interface Trap {
   views: number;
   submissions: number;
   uniqueVisitors: number;
+  /** When true the decoy page shows a proof-of-work challenge field that bots skip or solve instantly. */
+  captcha?: boolean;
 }
 
 export interface TrapWithStats extends Trap {
@@ -216,6 +222,25 @@ export interface Stats {
   topSignals: { id: string; label: string; count: number }[];
 }
 
+export interface AuditRecord {
+  id: string;
+  at: number;
+  action: string;
+  ip?: string;
+  actor?: string;
+  detail?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface CaptureVaultInfo {
+  /** True when LIGHTSEC_CAPTURE_KEY (or the dashboard password) is encrypting captured secrets at rest. */
+  active: boolean;
+  /** How many stored captures currently hold an encrypted secret. */
+  encryptedCount: number;
+  /** How many hold a plaintext secret (only possible when no key was configured at capture time). */
+  plaintextCount: number;
+}
+
 export interface DashboardData {
   stats: Stats;
   traps: TrapWithStats[];
@@ -223,6 +248,9 @@ export interface DashboardData {
   recentEvents: TrapEvent[];
   storage: 'kv' | 'sqlite' | 'memory';
   now: number;
+  audit?: AuditRecord[];
+  vault?: CaptureVaultInfo;
+  canaries?: Array<{ key: string; label: string; placement: string; path: string; hits: number; lastHitAt: number | null }>;
 }
 
 export interface DossierDetail {
@@ -237,6 +265,8 @@ export interface AlertConfig {
   webhookUrl?: string;
   minRisk: number;
   enabled: boolean;
+  /** Optional HMAC-SHA256 signing secret for webhook deliveries (X-LightSec-Signature). */
+  webhookSecret?: string;
 }
 
 export interface AlertRecord {

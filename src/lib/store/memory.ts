@@ -1,4 +1,4 @@
-import type { AlertConfig, AlertRecord, Dossier, Trap, TrapEvent } from '../types';
+import type { AlertConfig, AlertRecord, AuditRecord, Dossier, Trap, TrapEvent } from '../types';
 import type { Store } from './types';
 
 interface MemoryState {
@@ -8,6 +8,8 @@ interface MemoryState {
   alerts: AlertRecord[];
   ipCounts: Map<string, number>;
   alertConfig: AlertConfig;
+  audit: AuditRecord[];
+  meta: Map<string, string>;
 }
 
 // Kept on globalThis so hot reloads / multiple route bundles share one dataset.
@@ -23,6 +25,8 @@ function state(): MemoryState {
       alerts: [],
       ipCounts: new Map(),
       alertConfig: { enabled: true, minRisk: 55 },
+      audit: [],
+      meta: new Map(),
     };
   }
   return g[globalKey]!;
@@ -127,6 +131,20 @@ export function createMemoryStore(): Store {
     },
     async listAlerts(limit) {
       return clone(s.alerts.slice(0, limit));
+    },
+
+    async addAudit(record) {
+      s.audit.unshift(clone(record));
+      if (s.audit.length > 600) s.audit.length = 600;
+    },
+    async listAudit(limit, cap = 500) {
+      return clone(s.audit.slice(0, Math.min(limit, cap)));
+    },
+    async getMeta(key) {
+      return s.meta.get(key) ?? null;
+    },
+    async setMeta(key, value) {
+      s.meta.set(key, value);
     },
   };
 }

@@ -16,6 +16,7 @@ import {
   Radar,
   Settings,
   Shield,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { LockButton } from '@/components/app/lock-button';
@@ -27,6 +28,7 @@ const NAV = [
   { href: '/app/traps', label: 'Traps', icon: Link2 },
   { href: '/app/dossiers', label: 'Dossiers', icon: FileText },
   { href: '/app/simulator', label: 'Simulator', icon: Bot },
+  { href: '/app/security', label: 'Security center', icon: ShieldCheck },
   { href: '/app/settings', label: 'Alerts & settings', icon: Settings },
 ];
 

@@ -1,8 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { guardMutation } from '@/lib/api-guard';
+import { recordAudit } from '@/lib/audit';
 import { getDashboardData } from '@/lib/dashboard';
-import { requestIp } from '@/lib/intel';
-import { allow } from '@/lib/ratelimit';
 import { createTrapSchema } from '@/lib/schemas';
+import { clientIp } from '@/lib/security';
 import { getStore } from '@/lib/store';
 import { createTrap } from '@/lib/traps';
 
@@ -18,10 +19,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const ip = requestIp(req.headers);
-  if (!allow(`traps:create:${ip}`, 12, 60_000)) {
-    return NextResponse.json({ ok: false, error: 'Too many traps created — wait a minute.' }, { status: 429, headers: NO_STORE });
-  }
+  const blocked = await guardMutation(req, { rateKey: 'traps:create', limit: 12, windowMs: 60_000 });
+  if (blocked) return blocked;
 
   let body: unknown;
   try {
@@ -41,5 +40,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: error ?? 'Could not create trap' }, { status: 400, headers: NO_STORE });
   }
 
+  await recordAudit(store, {
+    action: 'trap.create',
+    ip: clientIp(req.headers),
+    detail: `Created ${trap.platform} trap “${trap.label}” (/r/${trap.slug})${trap.captcha ? ' with PoW challenge' : ''}`,
+    meta: { trapId: trap.id, slug: trap.slug },
+  });
   return NextResponse.json({ ok: true, trap }, { status: 201, headers: NO_STORE });
 }

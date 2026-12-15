@@ -68,13 +68,16 @@ function Fact({ label, value, mono = true, accent }: { label: string; value?: st
   );
 }
 
-export function DossierDetailClient({ detail }: { detail: DossierDetail }) {
+export function DossierDetailClient({ detail, vault = false }: { detail: DossierDetail; vault?: boolean }) {
   const router = useRouter();
   const { dossier: d, events, trap, relatedIps, timeline } = detail;
   const [deleting, setDeleting] = useState(false);
   const meta = RISK_META[d.riskLevel];
-  const captured = Array.isArray(d.meta.captured) ? (d.meta.captured as Array<{ identity?: string | null; secret?: string | null; via?: string; at?: number }>) : [];
+  const captured = Array.isArray(d.meta.captured)
+    ? (d.meta.captured as Array<{ identity?: string | null; secret?: string | null; via?: string; at?: number; encrypted?: boolean; locked?: boolean }>)
+    : [];
   const latest = captured[captured.length - 1];
+  const vaultLocked = latest?.locked === true;
   const baitRead = Array.isArray(d.meta.baitRead) ? (d.meta.baitRead as string[]) : [];
   const networkType = d.geo.hosting ? 'Datacenter / cloud' : d.geo.proxy ? 'Proxy / VPN exit' : d.geo.countryCode ? 'Likely residential' : 'Unknown';
   const related = relatedIps.length > 0;
@@ -203,10 +206,21 @@ export function DossierDetailClient({ detail }: { detail: DossierDetail }) {
               <Lock className="h-3.5 w-3.5" />
               Decoy secret stolen
             </div>
-            <div className="mt-2 break-all font-mono text-lg text-mist-100">{latest.secret || <span className="text-mist-400">—</span>}</div>
-            <div className="mt-1 flex items-center gap-1.5 text-[11px] text-ok">
-              <Check className="h-3 w-3" />
-              Never valid on the real service
+            <div className="mt-2 break-all font-mono text-lg text-mist-100">
+              {vaultLocked ? (
+                <span className="text-mist-400">🔒 Key mismatch — stored under an older key</span>
+              ) : (
+                latest.secret || <span className="text-mist-400">—</span>
+              )}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+              <span className="flex items-center gap-1.5 text-ok">
+                <Check className="h-3 w-3" />
+                Never valid on the real service
+              </span>
+              <span className={cn('chip text-[10px]', vault ? 'border-signal/30 text-signal' : 'border-ink-600 text-mist-400')}>
+                {vault ? 'AES-256-GCM vault · decrypted for this page only' : 'vault off (no capture key set)'}
+              </span>
             </div>
           </div>
           <div className="panel p-4">

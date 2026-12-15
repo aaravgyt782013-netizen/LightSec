@@ -1,4 +1,4 @@
-import type { AlertConfig, AlertRecord, Dossier, Trap, TrapEvent } from '../types';
+import type { AlertConfig, AlertRecord, AuditRecord, Dossier, Trap, TrapEvent } from '../types';
 
 export type StoreKind = 'kv' | 'sqlite' | 'memory';
 
@@ -38,4 +38,10 @@ export interface Store {
   setAlertConfig(config: AlertConfig): Promise<void>;
   addAlert(alert: AlertRecord): Promise<void>;
   listAlerts(limit: number): Promise<AlertRecord[]>;
+
+  // Audit log + small key/value meta (session revocation floor, counters)
+  addAudit(record: AuditRecord): Promise<void>;
+  listAudit(limit: number, cap?: number): Promise<AuditRecord[]>;
+  getMeta(key: string): Promise<string | null>;
+  setMeta(key: string, value: string): Promise<void>;
 }

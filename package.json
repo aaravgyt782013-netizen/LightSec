@@ -2,7 +2,7 @@
   "name": "lightsec",
   "version": "1.0.0",
   "private": true,
-  "description": "LightSec — honeytoken trap network that turns account stealers into dossiers.",
+  "description": "LightSec \u2014 honeytoken trap network that turns account stealers into dossiers.",
   "engines": {
     "node": "22.x"
   },
@@ -10,7 +10,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "hash-password": "node scripts/hash-password.mjs",
+    "magic-link": "node scripts/magic-link.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

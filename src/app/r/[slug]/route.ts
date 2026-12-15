@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { renderHoneypot } from '@/lib/honeypot';
+import { powChallengeId, renderHoneypot } from '@/lib/honeypot';
+import { CSP } from '@/lib/security';
 import { getStore } from '@/lib/store';
 
 export const dynamic = 'force-dynamic';
@@ -23,11 +24,19 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ slug: stri
   if (!trap.active) {
     return new NextResponse(pausedPage(), {
       status: 200,
-      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' },
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Robots-Tag': 'noindex, nofollow',
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        'X-Content-Type-Options': 'nosniff',
+      },
     });
   }
 
-  const html = renderHoneypot(trap);
+  const html = renderHoneypot(trap, {
+    challenge: trap.captcha ? { id: powChallengeId(trap.slug), difficulty: 4 } : undefined,
+  });
   return new NextResponse(html, {
     status: 200,
     headers: {
@@ -36,6 +45,11 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ slug: stri
       'X-Robots-Tag': 'noindex, nofollow, noarchive, nosnippet',
       'Referrer-Policy': 'no-referrer-when-downgrade',
       'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': CSP.honeypot,
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'X-LightSec-Canary': '/api/canary?k=header',
     },
   });
 }

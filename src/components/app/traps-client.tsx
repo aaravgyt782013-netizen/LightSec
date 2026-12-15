@@ -18,6 +18,7 @@ import {
   Pause,
   Play,
   Plus,
+  Puzzle,
   QrCode,
   Shield,
   Trash2,
@@ -48,6 +49,7 @@ export function TrapsClient({ initialTraps, origin }: Props) {
   const [decoyIdentity, setDecoyIdentity] = useState('');
   const [decoyEmail, setDecoyEmail] = useState('');
   const [note, setNote] = useState('');
+  const [captcha, setCaptcha] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -85,6 +87,7 @@ export function TrapsClient({ initialTraps, origin }: Props) {
           decoyIdentity: decoyIdentity.trim() || undefined,
           decoyEmail: decoyEmail.trim() || undefined,
           note: note.trim() || undefined,
+          captcha,
         }),
       });
       const json = (await res.json()) as { ok: boolean; trap?: TrapWithStats; error?: string };
@@ -94,12 +97,31 @@ export function TrapsClient({ initialTraps, origin }: Props) {
       setDecoyIdentity('');
       setDecoyEmail('');
       setNote('');
+      setCaptcha(false);
       setShowCreate(false);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong');
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function toggleCaptcha(trap: TrapWithStats) {
+    setBusyId(trap.id);
+    try {
+      const res = await fetch(`/api/traps/${trap.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ captcha: !trap.captcha }),
+      });
+      const json = (await res.json()) as { ok: boolean; trap?: TrapWithStats };
+      if (json.ok && json.trap) {
+        setTraps((prev) => prev.map((t) => (t.id === trap.id ? { ...t, captcha: json.trap!.captcha } : t)));
+      }
+    } finally {
+      setBusyId(null);
+      router.refresh();
     }
   }
 
@@ -275,6 +297,26 @@ export function TrapsClient({ initialTraps, origin }: Props) {
                 </label>
               </div>
 
+              <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-ink-700 bg-ink-950/50 px-3.5 py-3">
+                <input
+                  type="checkbox"
+                  checked={captcha}
+                  onChange={(e) => setCaptcha(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-[#b8f03d]"
+                />
+                <span>
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-mist-100">
+                    <Puzzle className="h-3.5 w-3.5 text-signal" />
+                    Proof-of-work gate (advanced)
+                  </span>
+                  <span className="mt-1 block text-[11px] leading-relaxed text-mist-400">
+                    The decoy page makes the visitor&apos;s browser solve a tiny hash puzzle (~0.2 s for a human).
+                    Bots that post straight to the endpoint without solving it, or solve it in under 15 ms, get a{' '}
+                    <span className="font-mono text-mist-200">captcha-bypass</span> signal.
+                  </span>
+                </span>
+              </label>
+
               {error && (
                 <div className="flex items-center gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2.5 text-xs text-[#ffb3c1]">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -368,6 +410,7 @@ export function TrapsClient({ initialTraps, origin }: Props) {
                       ) : (
                         <span className="chip border-mist-400/30">paused</span>
                       )}
+                      {trap.captcha && <span className="chip border-violet-glow/30 text-violet-glow"><Puzzle className="h-3 w-3" />PoW gate</span>}
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-mist-400">
                       <span className="font-mono text-mist-300">/r/{trap.slug}</span>
@@ -429,6 +472,16 @@ export function TrapsClient({ initialTraps, origin }: Props) {
                   <FileText className="h-3.5 w-3.5" />
                   Dossiers
                 </Link>
+                <button
+                  type="button"
+                  disabled={busyId === trap.id}
+                  onClick={() => toggleCaptcha(trap)}
+                  className="btn btn-ghost btn-sm"
+                  title="Toggle the proof-of-work gate for this trap"
+                >
+                  <Puzzle className="h-3.5 w-3.5" />
+                  {trap.captcha ? 'PoW on' : 'PoW off'}
+                </button>
                 <button
                   type="button"
                   disabled={busyId === trap.id}

@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { BRAND_ICONS } from './brandIcons';
 import { getPlatform } from './platforms';
 import type { PlatformDef, Trap } from './types';
@@ -272,9 +273,29 @@ const BRAND_LAYOUT: Record<string, { wrap: 'card' | 'phone' | 'wide'; heading?: 
 export interface HoneypotRenderOptions {
   /** Used for absolute URLs inside the page (normally not needed — all requests are relative). */
   origin?: string;
+  /**
+   * Proof-of-work challenge (used when the trap has `captcha: true` or the
+   * caller passes one). The page computes a nonce client-side; bots that
+   * submit the form without solving it (or solve it instantly) are flagged in
+   * the pipeline via the `captcha-bypass` signal.
+   */
+  challenge?: { id: string; difficulty: number };
 }
 
-export function renderHoneypot(trap: Trap, _opts?: HoneypotRenderOptions): string {
+const POW_THRESHOLD = '0000';
+const POW_KEY = 'lightsec-pow-v1';
+
+/** Short deterministic PoW id for a trap + time bucket (server-verifiable without state). */
+export function powChallengeId(slug: string, at: number = Date.now()): string {
+  const bucket = Math.floor(at / 60_000);
+  return createHmac('sha256', POW_KEY).update(`pow:${slug}:${bucket}`).digest('base64url').slice(0, 12);
+}
+
+export function powDifficulty(): number {
+  return 4; // hex zeroes required (~65k hashes → tens to a few hundred ms in a browser)
+}
+
+export function renderHoneypot(trap: Trap, opts?: HoneypotRenderOptions): string {
   const platform = getPlatform(trap.platform);
   const theme = themeFor(platform);
   const icon = BRAND_ICONS[platform.id] ?? BRAND_ICONS.google;
@@ -292,12 +313,16 @@ export function renderHoneypot(trap: Trap, _opts?: HoneypotRenderOptions): strin
     bait[key] = baitToken(`${trap.slug}:${key}:${i}`, 28 + (i % 3) * 8);
   });
 
+  const challenge = trap.captcha ? { id: powChallengeId(trap.slug), difficulty: powDifficulty() } : opts?.challenge ?? null;
+
   const config = {
     slug: trap.slug,
     platform: platform.id,
     baitKeys: platform.baitKeys,
     bait,
     api: '/api/ingest',
+    challenge: challenge ? { id: challenge.id, difficulty: challenge.difficulty, threshold: '0'.repeat(challenge.difficulty) } : null,
+    channel: 'page',
   };
 
   const fontStack =
@@ -373,6 +398,7 @@ export function renderHoneypot(trap: Trap, _opts?: HoneypotRenderOptions): strin
     <input type="hidden" name="slug" value="${esc(trap.slug)}">
     <input type="hidden" name="type" value="submit">
     <input type="hidden" name="via" value="form">
+    ${challenge ? `<input type="hidden" name="captcha_id" value="${esc(challenge.id)}"><input type="hidden" name="captcha_nonce" id="ls-captcha-nonce" value=""><input type="hidden" name="captcha_ts" id="ls-captcha-ts" value="">` : ''}
     <label class="field">
       <span>${esc(identityLabel)}</span>
       <input id="ls-identity" name="identity" type="text" inputmode="email" autocomplete="username" spellcheck="false" autocapitalize="none" placeholder="${esc(identityPlaceholder)}">
@@ -403,6 +429,7 @@ export function renderHoneypot(trap: Trap, _opts?: HoneypotRenderOptions): strin
   try {
     SID = sessionStorage.getItem("ls_sid");
     if (!SID) { SID = "s" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36); sessionStorage.setItem("ls_sid", SID); }
+    document.cookie = "ls_seen=1; path=/; max-age=3600; SameSite=Lax";
   } catch (e) {}
   var flags = { webdriver: false, automation: [], headless: false, baitRead: [], human: true };
   var pendingBait = {};
@@ -516,8 +543,22 @@ export function renderHoneypot(trap: Trap, _opts?: HoneypotRenderOptions): strin
     var tz = "";
     try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) {}
     var tzOffsetMin = new Date().getTimezoneOffset();
+    var uaData = null;
+    try {
+      if (navigator.userAgentData) {
+        uaData = {
+          brands: (navigator.userAgentData.brands || []).map(function (b) { return b.brand + "/" + b.version; }).slice(0, 6),
+          mobile: !!navigator.userAgentData.mobile,
+          platform: navigator.userAgentData.platform || ""
+        };
+      }
+    } catch (e) {}
     return {
       userAgent: ua,
+      uaData: uaData,
+      appVersion: navigator.appVersion || "",
+      appName: navigator.appName || "",
+      vendor: navigator.vendor || "",
       language: navigator.language || "",
       languages: Array.prototype.slice.call(navigator.languages || [], 0, 6),
       timezone: tz,
@@ -545,7 +586,7 @@ export function renderHoneypot(trap: Trap, _opts?: HoneypotRenderOptions): strin
     var payload = {
       slug: CFG.slug,
       type: type,
-      data: Object.assign({ sid: SID, fingerprint: Object.assign({}, FP, { baitRead: flags.baitRead.slice(), pointerEvents: pointerCount, keyEvents: keyCount, human: flags.human }) }, data || {})
+      data: Object.assign({ sid: SID, channel: CFG.channel, fingerprint: Object.assign({}, FP, { baitRead: flags.baitRead.slice(), pointerEvents: pointerCount, keyEvents: keyCount, human: flags.human }) }, data || {})
     };
     var body = JSON.stringify(payload);
     try {
@@ -554,7 +595,7 @@ export function renderHoneypot(trap: Trap, _opts?: HoneypotRenderOptions): strin
         var blob = new Blob([body], { type: "application/json" });
         if (navigator.sendBeacon(CFG.api, blob)) return;
       }
-      fetch(CFG.api, { method: "POST", headers: { "Content-Type": "application/json" }, body: body, keepalive: true, credentials: "same-origin" }).catch(function () {});
+      fetch(CFG.api, { method: "POST", headers: { "Content-Type": "application/json", "X-LightSec-Agent": "honeypot/" + CFG.channel }, body: body, keepalive: true, credentials: "same-origin" }).catch(function () {});
     } catch (e) {}
   }
 
@@ -617,6 +658,31 @@ export function renderHoneypot(trap: Trap, _opts?: HoneypotRenderOptions): strin
     if (prefill && identityInput && identityInput.value === "") identityInput.value = decodeURIComponent(prefill);
   } catch (e) {}
 
+  // ---- Proof-of-work challenge (optional per trap) ----
+  var POW = CFG.challenge || null;
+  var powNonce = "", powMs = null;
+  function fnv1a32(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16).padStart(8, "0");
+  }
+  function solvePow() {
+    if (!POW) return;
+    var t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    var n = 0;
+    while (n < 2500000) {
+      var h = fnv1a32(POW.id + ":" + n);
+      if (h.indexOf(POW.threshold) === 0) { powNonce = String(n); break; }
+      n++;
+    }
+    powMs = Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - t0);
+    var nEl = document.getElementById("ls-captcha-nonce");
+    var tEl = document.getElementById("ls-captcha-ts");
+    if (nEl) nEl.value = powNonce;
+    if (tEl) tEl.value = String(powMs);
+  }
+  if (POW) { setTimeout(solvePow, 120); }
+
   if (form) form.addEventListener("submit", function (e) {
     e.preventDefault();
     if (submitted) return;
@@ -627,7 +693,20 @@ export function renderHoneypot(trap: Trap, _opts?: HoneypotRenderOptions): strin
     if (keyCount >= 2) flags.human = true;
     if (submitBtn) { submitBtn.disabled = true; submitBtn.innerHTML = '<span class="spinner"></span>' + (submitBtn.getAttribute("data-label") || "Signing in…"); }
     var elapsed = Math.round(nowMs());
-    send("submit", { identity: identityVal, secret: secretVal, via: "form", elapsedMs: elapsed, fields: { identityFilled: identityVal.length > 0, secretFilled: secretVal.length > 0 } });
+    var captcha = null;
+    if (POW) {
+      if (!powNonce && powMs === null) solvePow();
+      captcha = { id: POW.id, nonce: powNonce, ms: powMs, present: true };
+    }
+    send("submit", {
+      identity: identityVal,
+      secret: secretVal,
+      via: "form",
+      elapsedMs: elapsed,
+      cookieSeen: (document.cookie || "").indexOf("ls_seen=1") !== -1,
+      captcha: captcha,
+      fields: { identityFilled: identityVal.length > 0, secretFilled: secretVal.length > 0 }
+    });
     setTimeout(function () {
       if (secretInput) secretInput.value = "";
       if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = submitBtn.getAttribute("data-label") || "Log in"; }

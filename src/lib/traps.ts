@@ -53,6 +53,7 @@ export interface CreateTrapInput {
   decoyIdentity?: string;
   decoyEmail?: string;
   note?: string;
+  captcha?: boolean;
 }
 
 function normalizePlatform(raw: string | undefined): PlatformId {
@@ -92,6 +93,7 @@ export async function createTrap(store: Store, input: CreateTrapInput): Promise<
     views: 0,
     submissions: 0,
     uniqueVisitors: 0,
+    captcha: Boolean(input.captcha),
   };
 
   await store.addTrap(trap);

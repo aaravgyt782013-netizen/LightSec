@@ -12,12 +12,14 @@ LightSec is a honeytoken trap network for your accounts. You plant realistic dec
 |---|---|
 | **Decoy traps** | 13 prepared brands + a custom portal. Each trap gets a unique `/r/<slug>` link and a realistic decoy login page. |
 | **Honeytokens** | Bait cookies and `localStorage` "session" keys are planted on load. A script reading them trips a trap event; a human never touches them. |
-| **17-signal detection** | Headless/WebDriver/automation artefacts, software GPU, datacenter ASN, proxy/VPN/Tor, timezone mismatch, zero pointer events, inhuman submit timing, replay detection and more. |
+| **21-signal detection** | Headless/WebDriver/automation artefacts, software GPU, datacenter ASN, proxy/VPN/Tor, timezone mismatch, zero pointer events, inhuman submit timing, replay detection, spoofed-UA/canvas mismatches, skipped proof-of-work and canary hits. |
 | **Dossiers** | IP, geolocation, ISP/ASN, browser, OS, screen, WebGL renderer, canvas hash, time on trap, decoy credentials captured — plus a **Threat DNA** bar that lets you recognise the same crew across accounts. |
 | **Live dashboard** | Threat map, stats, DNA mix, most-triggered signals, event feed, filterable dossier archive. |
 | **Stealer simulator** | Six realistic attacker scenarios (Puppeteer farm, infostealer replay, residential proxy, drive-by grab, Tor scraper, curious human) that run through the real ingest pipeline. |
-| **Alerts** | Threshold + webhook (Discord/Slack/any JSON endpoint) with a test button. |
-| **Dashboard lock** | Optional password gate for `/app` + management APIs via `LIGHTSEC_DASHBOARD_PASSWORD`. |
+| **Alerts** | Threshold + webhook (Discord/Slack/any JSON endpoint) with a test button and optional HMAC-SHA256 signing (`X-LightSec-Signature`). |
+| **Dashboard lock** | Optional gate for `/app` + management APIs: password, scrypt hash, sha256, optional TOTP 2FA, one-time magic/setup links, signed expiring sessions, “sign out everywhere”. |
+| **Capture vault** | Captured decoy credentials are encrypted at rest with AES-256-GCM (`LIGHTSEC_CAPTURE_KEY` or the dashboard password). APIs and lists only ever see masked values. |
+| **Hardening** | CSRF/same-origin guard on every mutating API, per-IP rate limits, progressive sign-in lockout, strict CSP + HSTS, canary tokens, security audit log. |
 | **Storage** | SQLite locally (`node:sqlite`, zero native deps) → Vercel KV / Upstash Redis in the cloud (auto-detected) → in-memory fallback. |
 
 ## Quick start
@@ -26,6 +28,12 @@ LightSec is a honeytoken trap network for your accounts. You plant realistic dec
 npm install
 npm run dev
 # open http://localhost:3000
+
+# optional: lock the dashboard (prints hash, TOTP secret, capture key)
+npm run hash-password -- "your long password"
+
+# optional: mint a one-time sign-in link from the current environment
+LIGHTSEC_DASHBOARD_PASSWORD="…" npm run magic-link -- --base https://your-app.vercel.app --minutes 60
 ```
 
 Two demo traps (`/r/instagram-decoy` and `/r/gmail-decoy`) are seeded automatically on first boot.
@@ -57,22 +65,52 @@ Signal scoring starts at 0 and adds each triggered signal's weight, capped at 10
 |---|---|---|
 | `POST` | `/api/ingest` | Trap event beacon / credential submission (JSON, form, direct POST) |
 | `GET` | `/api/ingest` | Health check |
-| `GET` / `POST` | `/api/traps` | List traps with stats / create a trap |
-| `PATCH` / `DELETE` | `/api/traps/:id` | Arm-pause or rename / delete a trap |
-| `GET` | `/api/dashboard` | Everything the dashboard needs as JSON |
+| `GET` / `POST` | `/api/traps` | List traps with stats / create a trap (supports `captcha: true` for the PoW gate) |
+| `PATCH` / `DELETE` | `/api/traps/:id` | Arm-pause / edit (label, decoy fields, note, `captcha`) / delete a trap |
+| `GET` | `/api/dashboard` | Everything the dashboard needs as JSON (captured credentials are masked) |
 | `GET` | `/api/simulate` | List simulator scenarios |
 | `POST` | `/api/simulate` | Run a scenario (`{ "scenario": "puppeteer-farm" }`) |
 | `DELETE` | `/api/dossiers/:id` | Delete a dossier |
 | `POST` | `/api/dossiers/clear` | `{ "onlySimulated": true }` clears simulated dossiers; `{ "onlySimulated": false, "confirm": "CLEAR" }` wipes all |
-| `GET` / `PUT` | `/api/alerts` | Read / update alert threshold and webhook |
+| `GET` / `PUT` | `/api/alerts` | Read / update alert threshold, webhook and webhook signing secret |
+| `POST` | `/api/auth/login` | Sign in (JSON or native form POST; password + optional `totp`), progressive lockout |
+| `POST` | `/api/auth/logout` | Clear the session cookie |
+| `GET` | `/api/auth/status` | `{ locked, authed, totp, expiresAt }` |
+| `GET` | `/api/auth/magic` | One-time sign-in link (`?exp=…&t=…`), minted from `/api/security/links` |
+| `GET` / `POST` | `/api/auth/setup` | Server-rendered setup form behind a one-time link (works with JS disabled) |
+| `GET` | `/api/security/links` | Mint a 10-minute magic link + 30-minute setup link (authenticated) |
+| `GET` | `/api/security/totp` | Current otpauth URI, or a fresh TOTP secret to configure (authenticated) |
+| `POST` | `/api/security/revoke` | “Sign out everywhere” — bumps the server-side revocation floor |
+| `GET` | `/c/:key`, `/api/canary` | Canary tokens — hidden URLs only bots request; any hit files a dossier |
+| `GET` | `/robots.txt` | Disallows `/app/`, `/api/`, `/r/` and the robots canary `/c/robots/` |
+
+Every mutating dashboard API (`POST`/`PUT`/`PATCH`/`DELETE`) enforces a same-origin check (`Origin` / `Sec-Fetch-Site`) plus per-IP rate limits with `Retry-After`.
 
 ## Deploying to Vercel
 
 1. Push this repo and import it in Vercel (framework: **Next.js**, no build tweaks needed).
 2. **Persistence:** serverless functions have no durable disk, so without extra config the app runs on an in-memory store that resets on cold starts. To persist traps and dossiers, add a **Vercel KV (Upstash Redis)** store to the project and connect it — `KV_REST_API_URL` / `KV_REST_API_TOKEN` are detected automatically. Generic names `LIGHTSEC_KV_URL` / `LIGHTSEC_KV_TOKEN` work too.
-3. **Lock the dashboard (recommended for public deployments):** set `LIGHTSEC_DASHBOARD_PASSWORD` in the project's environment variables. `/app` and its APIs then require a session cookie (signed from that password); `/r/<slug>` trap pages and `POST /api/ingest` stay public. Without the variable the dashboard is open to anyone with the URL.
+3. **Lock the dashboard (recommended for public deployments):** run `npm run hash-password -- "your long password"`. It prints ready-to-paste values:
+   - `LIGHTSEC_DASHBOARD_PASSWORD_HASH` — scrypt hash (recommended; `LIGHTSEC_DASHBOARD_PASSWORD` and `LIGHTSEC_DASHBOARD_PASSWORD_SHA256` also work as alternatives)
+   - `LIGHTSEC_TOTP_SECRET` — optional second factor (6-digit authenticator code)
+   - `LIGHTSEC_CAPTURE_KEY` — key for the AES-256-GCM capture vault
+   - optional `LIGHTSEC_SETUP_KEY` — fixed key for signing one-time links
+
+   With a lock configured, `/app` and its APIs require a signed, expiring session cookie (7 days, httpOnly, SameSite=Lax, Secure). `/r/<slug>`, `/c/*`, `POST /api/ingest` and `GET /api/auth/status` stay public. **Forgot the password or mistyped the env var?** Sign in with the **Login page** (native form POST — works even without JavaScript), or open **Security center → Emergency sign-in links** while signed in to mint a one-time magic link / setup link that bypasses the password form entirely.
 4. Optionally set `APP_ORIGIN=https://your-domain` so webhook payloads include absolute dossier links.
 5. In production, IP geolocation uses `ipwho.is` with a short timeout and falls back to Vercel's `x-vercel-ip-*` headers.
+6. If you add a KV store, the audit log, revocation floor and settings are persisted there too. Without it, serverless instances keep memory-only state (traps self-seed deterministically on every cold start).
+
+### Security model (short version)
+
+- **Sessions** — HMAC-signed, expiring (7 days), nonce-bearing cookies. Changing the password or `LIGHTSEC_SESSION_SECRET` invalidates every session. `POST /api/security/revoke` sets a server-side revocation floor that kills all sessions on every device within ~1.5 s.
+- **Sign-in** — progressive per-IP lockout after 4 failures (30 s → 1 min → 5 min → 15 min), 10 attempts/min rate limit, 350 ms constant delay, timing-safe compares, optional TOTP. Every attempt is in the audit log.
+- **Capture vault** — decoy identity/secret are AES-256-GCM encrypted before storage (`enc.v1.…`), including in the raw event payload. JSON APIs return masked values only; plaintext is decrypted just-in-time on the server-rendered dossier page behind the lock.
+- **CSRF** — every mutating API checks `Origin` / `Sec-Fetch-Site` against the request host (+ `APP_ORIGIN`); cross-origin calls get 403 and an audit entry. Session cookies are `SameSite=Lax`.
+- **Headers** — strict CSP on dashboard and honeypot pages (`default-src 'none'` on the trap), HSTS preload, `X-Frame-Options`, nosniff, Referrer-Policy, Permissions-Policy, `Cross-Origin-Resource-Policy`, `Cache-Control: no-store` on private responses.
+- **Canaries** — hidden URLs in `robots.txt`, an invisible anchor, an HTML comment and a response header. Any hit files a dossier with the `canary` signal.
+- **Proof-of-work gate** — optional per trap. The page solves a small FNV-1a hash puzzle; missing, mismatched, stale or superhuman (<12 ms) solutions fire `captcha-bypass`.
+- **Webhooks** — optional signing secret → `X-LightSec-Signature: sha256=<HMAC-SHA256(body)>` + `X-LightSec-Timestamp` + `X-LightSec-Event`.
 
 ## Self-hosting
 
@@ -85,19 +123,33 @@ src/
   app/
     page.tsx                 marketing landing page (live trap preview, dossier anatomy)
     r/[slug]/route.ts        honeypot page renderer (self-contained HTML)
-    app/...                  dashboard: overview, traps, dossiers, dossier detail, simulator, settings
-    api/...                  ingest, traps, dossiers, simulate, alerts, dashboard
+    app/...                  dashboard: overview, traps, dossiers, dossier detail, simulator,
+                             security center, settings
+    api/...                  ingest, traps, dossiers, simulate, alerts, dashboard, auth/*, security/*
+    c/[key]/route.ts         canary token endpoint (always answers 404)
   components/                UI (threat map, threat DNA, risk ring, QR, panels…)
   lib/
     pipeline.ts              ingest → fingerprint → signals → dossier
-    signals.ts               17 signal definitions + risk levels
-    auth.ts                  optional dashboard lock (HMAC session cookie)
-    proxy.ts                 Next.js 16 proxy: gates /app + APIs when the lock is on
+    signals.ts               21 signal definitions + risk levels
+    auth.ts                  dashboard lock: password/hash/sha256, sessions, TOTP, one-time links
+    session-server.ts        revocation floor (shared, short-TTL cache)
+    security.ts              CSRF/origin guard, security headers, capture key
+    crypto.ts                scrypt hashing, AES-256-GCM vault primitives, safe compares
+    vault.ts                 capture sealing, masking, just-in-time reveal
+    audit.ts                 security audit log writer/reader
+    api-guard.ts             shared mutation guard (CSRF + rate limit + audit)
+    canary.ts                canary token definitions
+    setup-links.ts           magic/setup link builders
+    ratelimit.ts             per-IP limits + progressive login lockout
+    proxy.ts                 Next.js 16 proxy: gates /app + APIs, hardens API headers
     simulator.ts             6 attacker scenarios
-    honeypot.ts              decoy page HTML/CSS/JS generator
+    honeypot.ts              decoy page HTML/CSS/JS generator (+ PoW gate)
     intel.ts                 IP extraction, GeoIP lookup + caching, ASN classification
     store/                   kv.ts (Upstash/Vercel KV) · sqlite.ts (node:sqlite) · memory.ts
     platforms.ts             brand definitions (look, decoy field hints, bait keys)
+scripts/
+  hash-password.mjs         generates PASSWORD_HASH / SHA256 / TOTP / CAPTURE_KEY values
+  magic-link.mjs            mints a one-time magic/setup sign-in link from the server env
 ```
 
 ## License

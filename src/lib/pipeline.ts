@@ -1,7 +1,10 @@
+import { createHmac } from 'node:crypto';
+import { CANARY_SLUGS } from './canary';
 import { buildDna } from './dna';
 import { isHostingOrg, isProxyOrg, lookupGeo, requestIp } from './intel';
 import { RISK_META, SIGNALS, riskLevel } from './signals';
 import type { Store } from './store';
+import { sealCapture } from './vault';
 import type {
   BrowserInfo,
   Dossier,
@@ -43,6 +46,19 @@ export interface ClientFingerprint {
   baitRead?: string[];
   baitCount?: number;
   channel?: string;
+  uaData?: { brands?: string[]; mobile?: boolean; platform?: string } | null;
+  appVersion?: string;
+  appName?: string;
+  vendor?: string;
+  serverCanvasHash?: string;
+}
+
+export interface CaptchaSubmission {
+  id?: string;
+  nonce?: string;
+  ms?: number | null;
+  present?: boolean;
+  expectedId?: string;
 }
 
 export interface IngestInput {
@@ -56,6 +72,10 @@ export interface IngestInput {
   simUa?: string;
   simGeoHints?: { timezoneOffsetMin?: number };
   simFingerprint?: ClientFingerprint;
+  /** Proof-of-work challenge details extracted from the request (captcha-enabled traps). */
+  captcha?: CaptchaSubmission;
+  /** Canary key from /c/<key> — forces the canary signal and labels the trap. */
+  canaryKey?: string;
 }
 
 export interface IngestResult {
@@ -127,6 +147,15 @@ interface SignalContext {
   submittedIdentity?: string;
   submittedSecret?: string;
   baitRead: string[];
+  /** Proof-of-work verdict for captcha-enabled traps (only set when the trap had captcha on). */
+  captcha?: CaptchaVerdict;
+  canary?: boolean;
+}
+
+export interface CaptchaVerdict {
+  enforced: boolean;
+  ok: boolean;
+  reason?: string;
 }
 
 export function evaluateSignals(ctx: SignalContext): { signals: SignalHit[]; score: number } {
@@ -226,6 +255,48 @@ export function evaluateSignals(ctx: SignalContext): { signals: SignalHit[]; sco
     if (fp.human === false) add('framework', 'Script reported no human interaction');
   }
 
+  // --- anti-spoof signals ---
+  if (fp.webdriver !== true && Array.isArray(fp.automation) && fp.automation.length === 0) {
+    // Only meaningful when the page computed a full fingerprint (not a bare beacon).
+    if (hasFingerprint && fp.uaData === null) {
+      // Client claims Chrome via UA but navigator.userAgentData (present in every real Chromium ≥ 90,
+      // non-secure-context caveat aside — the trap is always https or localhost) is missing.
+      if (/Chrome\//.test(ua) && !/Edg\/|OPR\//.test(ua) && !/Android|iPhone|iPad/.test(ua)) {
+        if (fp.appVersion !== undefined && !/Chrome\//.test(fp.appVersion)) {
+          add('ua-mismatch', 'UA says Chrome but navigator.appVersion does not');
+        } else if (fp.vendor !== undefined && fp.vendor && !/Google/i.test(fp.vendor) && !/Microsoft/i.test(fp.vendor)) {
+          add('ua-mismatch', `Vendor mismatch: ${truncate(fp.vendor, 30)}`);
+        }
+      }
+    }
+    if (fp.uaData && fp.uaData.platform && fp.platform) {
+      const uaWin = /Windows/i.test(ua);
+      const uaMac = /Mac OS X|Macintosh/i.test(ua);
+      const uaLinux = /Linux/i.test(ua) && !/Android/i.test(ua);
+      const saysWin = /win/i.test(fp.uaData.platform);
+      const saysMac = /mac/i.test(fp.uaData.platform);
+      const saysLinux = /linux/i.test(fp.uaData.platform);
+      if ((uaWin && !saysWin) || (uaMac && !saysMac) || (uaLinux && !saysLinux)) {
+        add('ua-mismatch', `UA OS disagrees with userAgentData.platform “${truncate(fp.uaData.platform, 24)}”`);
+      }
+      const isMobileUa = /Android|iPhone|iPad/i.test(ua);
+      if (typeof fp.uaData.mobile === 'boolean' && fp.uaData.mobile !== isMobileUa) {
+        add('ua-mismatch', `userAgentData.mobile=${fp.uaData.mobile} vs UA`);
+      }
+    }
+    if (typeof fp.serverCanvasHash === 'string' && typeof fp.canvasHash === 'string' && fp.canvasHash && fp.serverCanvasHash && fp.canvasHash !== fp.serverCanvasHash) {
+      add('canvas-mismatch', `reported ${truncate(fp.canvasHash, 12)} ≠ page ${truncate(fp.serverCanvasHash, 12)}`);
+    }
+  }
+
+  // --- proof-of-work verdict ---
+  if (ctx.captcha && ctx.captcha.enforced && !ctx.captcha.ok) {
+    add('captcha-bypass', ctx.captcha.reason ?? 'PoW challenge failed');
+  }
+
+  // --- canary ---
+  if (ctx.canary) add('canary', 'Hidden canary URL requested');
+
   if (ctx.replay) add('replay', 'This IP has produced a prior dossier');
 
   const signals = [...hits.values()].sort((a, b) => b.weight - a.weight);
@@ -305,10 +376,39 @@ export async function ingestEvent(store: Store, headers: Headers, input: IngestI
   const fingerprintHash = (await sha256Hex(fingerprintParts)).slice(0, 24);
   const ipHash = (await sha256Hex(`ls:${ip}`)).slice(0, 16);
 
-  // Resolve trap
+  // Resolve trap (a canary URL is a hidden trap that maps back to the canary trap)
   let trap: Trap | null = null;
-  const slug = typeof input.slug === 'string' && input.slug ? input.slug : null;
-  if (slug) {
+  let slug = typeof input.slug === 'string' && input.slug ? input.slug : null;
+  let canaryDef = input.canaryKey ? CANARY_SLUGS[input.canaryKey] ?? null : null;
+  if (!canaryDef && slug) {
+    // Accept the canary token directly as a slug too (/r/<token>).
+    const byToken = CANARY_SLUGS[slug];
+    if (byToken) {
+      canaryDef = byToken;
+      slug = null;
+    }
+  }
+  if (canaryDef) {
+    slug = null;
+    trap = await store.getTrapBySlug(canaryDef.token);
+    if (!trap) {
+      trap = {
+        id: `trp_${canaryDef.token}`,
+        slug: canaryDef.token,
+        label: canaryDef.label,
+        platform: 'generic',
+        decoyIdentity: 'canary-token',
+        decoyEmail: 'canary@lightsec.invalid',
+        createdAt: now,
+        active: true,
+        note: `Hidden canary — ${canaryDef.placement}. Only bots that scrape or walk hidden links request it.`,
+        views: 0,
+        submissions: 0,
+        uniqueVisitors: 0,
+      } as Trap;
+      await store.addTrap(trap);
+    }
+  } else if (slug) {
     trap = await store.getTrapBySlug(slug);
   }
   const trapId = trap?.id ?? null;
@@ -416,18 +516,25 @@ export async function ingestEvent(store: Store, headers: Headers, input: IngestI
 
   if (submittedNow) {
     dossier.submitted = true;
-    const captured: Record<string, unknown> = {
+    // Decoy credentials are sealed in the capture vault (AES-256-GCM when a key is configured).
+    const sealed = sealCapture({
       identity: submittedIdentity ? truncate(submittedIdentity, 120) : null,
       secret: submittedSecret !== undefined ? truncate(submittedSecret, 120) : null,
+    });
+    const captured: Record<string, unknown> = {
+      identity: sealed.identity,
+      secret: sealed.secret,
+      encrypted: sealed.encrypted,
       secretLength: submittedSecret ? submittedSecret.length : null,
       fields: data.fields && typeof data.fields === 'object' ? data.fields : null,
-      via: typeof data.via === 'string' ? data.via : 'form',
+      via: typeof data.via === 'string' ? data.via : typeof fp.channel === 'string' ? fp.channel : 'form',
       at: now,
     };
     const prevCaptured = Array.isArray(meta.captured) ? (meta.captured as Record<string, unknown>[]) : [];
     meta.captured = [...prevCaptured.slice(-4), captured];
     meta.lastSubmitAt = now;
     meta.lastSubmitVia = captured.via;
+    meta.capturedSealed = sealed.encrypted;
   }
 
   // Replay detection: only when a brand new dossier is being recorded.
@@ -448,6 +555,31 @@ export async function ingestEvent(store: Store, headers: Headers, input: IngestI
   const humanEvents = hasClientFingerprint
     ? Number(meta.pointerEvents ?? 0) + Number(meta.keyEvents ?? 0) + (meta.humanObserved ? 1 : 0)
     : 0;
+
+  // Proof-of-work verdict — only enforced when the trap serves a challenge.
+  const captchaEnforced = Boolean(trap?.captcha && !canaryDef && input.type === 'submit');
+  let captchaVerdict: CaptchaVerdict | undefined;
+  if (captchaEnforced) {
+    const sub = input.captcha ?? {};
+    let ok = true;
+    let reason: string | undefined;
+    if (!sub.nonce) {
+      ok = false;
+      reason = 'Submission carried no proof-of-work solution';
+    } else if (sub.expectedId && sub.id && sub.id !== sub.expectedId) {
+      ok = false;
+      reason = 'Proof-of-work challenge id did not match';
+    } else if (typeof sub.ms === 'number' && sub.ms < 12) {
+      ok = false;
+      reason = `Proof-of-work solved in ${Math.round(sub.ms)}ms (superhuman speed)`;
+    } else if (typeof sub.ms === 'number' && sub.ms > 60_000) {
+      ok = false;
+      reason = `Proof-of-work solution was ${Math.round(sub.ms / 1000)}s stale`;
+    }
+    captchaVerdict = { enforced: true, ok, reason };
+    if (!ok) meta.captchaBypass = true;
+  }
+
   const { signals, score } = evaluateSignals({
     fp: { ...fp, baitRead: priorStoredBait },
     geo: dossier.geo,
@@ -459,6 +591,8 @@ export async function ingestEvent(store: Store, headers: Headers, input: IngestI
     submittedIdentity: dossier.submitted ? (submittedIdentity ?? '') : undefined,
     submittedSecret: dossier.submitted ? (submittedSecret ?? '') : undefined,
     baitRead: priorStoredBait,
+    captcha: captchaVerdict,
+    canary: Boolean(canaryDef),
   });
 
   dossier.signals = signals;
@@ -473,15 +607,23 @@ export async function ingestEvent(store: Store, headers: Headers, input: IngestI
   });
 
   // Ensure captured evidence items are present first.
-  const captured = Array.isArray(meta.captured) ? (meta.captured as Array<{ identity?: string | null; secret?: string | null; via?: string; at?: number }>) : [];
+  const captured = Array.isArray(meta.captured)
+    ? (meta.captured as Array<{ identity?: string | null; secret?: string | null; via?: string; at?: number; encrypted?: boolean }>)
+    : [];
   const latest = captured[captured.length - 1];
   const capturedEvidence: EvidenceItem[] = [];
   if (latest) {
-    capturedEvidence.push({ kind: 'captured', label: 'Decoy identity typed / read', value: latest.identity || '(empty — stealer only grabbed the password)' });
+    const vaulted = latest.encrypted === true;
+    const pending = '🔒 Encrypted in the capture vault — open this dossier in the dashboard to reveal it';
+    capturedEvidence.push({
+      kind: 'captured',
+      label: 'Decoy identity typed / read',
+      value: latest.identity ? (vaulted ? pending : latest.identity) : '(empty — stealer only grabbed the password)',
+    });
     capturedEvidence.push({
       kind: 'captured',
       label: 'Decoy secret stolen',
-      value: latest.secret || '(empty — stealer only grabbed the identity)',
+      value: latest.secret ? (vaulted ? pending : latest.secret) : '(empty — stealer only grabbed the identity)',
     });
     capturedEvidence.push({ kind: 'captured', label: 'Capture method', value: latest.via === 'direct-post' ? 'Direct POST to the trap endpoint (no browser)' : 'Decoy form submission' });
   }
@@ -505,6 +647,21 @@ export async function ingestEvent(store: Store, headers: Headers, input: IngestI
   }
 
   // Event log with reference to dossier
+  // Canonical event payload: credentials never land in the event log in plaintext.
+  const logData: Record<string, unknown> = { ...data };
+  if (submittedIdentity !== undefined) {
+    if (typeof logData.identity === 'string') logData.identity = sealCapture({ identity: logData.identity }).identity;
+    if (typeof logData.username === 'string') logData.username = sealCapture({ identity: logData.username }).identity;
+  }
+  if (submittedSecret !== undefined) {
+    for (const key of ['secret', 'password', 'pass'] as const) {
+      if (typeof logData[key] === 'string') logData[key] = '••••••••';
+    }
+  }
+  if (logData.fingerprint && typeof logData.fingerprint === 'object') {
+    // Keep the fingerprint but drop any raw identity copy that a client may have echoed.
+    logData.fingerprint = { ...(logData.fingerprint as Record<string, unknown>) };
+  }
   const event: TrapEvent = {
     id: `ev_${randomId('', 8)}`,
     trapId,
@@ -514,11 +671,12 @@ export async function ingestEvent(store: Store, headers: Headers, input: IngestI
     ipHash,
     at: now,
     payload: {
-      ...data,
+      ...logData,
       dossierId: dossier.id,
       platform,
       simulated: Boolean(input.simulated),
       signalIds: signals.map((s) => s.id),
+      ...(canaryDef ? { canary: canaryDef.key, canaryLabel: canaryDef.label } : {}),
     },
   };
   await store.addEvent(event);
@@ -570,10 +728,21 @@ async function maybeSendAlert(store: Store, dossier: Dossier, minRisk: number, c
         dossierUrl: origin ? `${origin}/app/dossiers/${dossier.id}` : undefined,
         simulated,
       };
+      const body = JSON.stringify(payload);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'User-Agent': 'LightSec-Alerts/2.0',
+        'X-LightSec-Event': 'dossier.alert',
+      };
+      const signingSecret = config.webhookSecret || process.env.LIGHTSEC_WEBHOOK_SECRET;
+      if (signingSecret) {
+        headers['X-LightSec-Signature'] = 'sha256=' + createHmac('sha256', signingSecret).update(body).digest('hex');
+      }
+      headers['X-LightSec-Timestamp'] = String(Date.now());
       const res = await fetch(config.webhookUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        headers,
+        body,
         signal: AbortSignal.timeout(3000),
       });
       ok = res.ok;
@@ -604,8 +773,8 @@ export function describeEvent(event: TrapEvent): string {
     case 'visit':
       return `Loaded trap${d.channel ? ` via ${String(d.channel)}` : ''}`;
     case 'submit': {
-      const identity = typeof d.identity === 'string' ? d.identity : typeof d.username === 'string' ? d.username : '';
-      return identity ? `Submitted decoy credentials as “${truncate(identity, 28)}”` : 'Submitted decoy credentials';
+      // Never echo captured credentials here — the event log is not the vault.
+      return typeof d.via === 'string' && d.via === 'direct-post' ? 'Submitted decoy credentials via direct POST' : 'Submitted decoy credentials';
     }
     case 'mousemove':
       return `Pointer activity ×${String(d.count ?? 1)}`;

@@ -108,6 +108,30 @@ export const SIGNALS: Record<SignalId, SignalDef> = {
     description: 'User-Agent contains HeadlessChrome, Puppeteer, Playwright, PhantomJS, curl, python-requests, etc.',
     weight: 28,
   },
+  'ua-mismatch': {
+    id: 'ua-mismatch',
+    label: 'User-Agent / client mismatch',
+    description: 'The browser claims a different engine or OS than navigator.userAgentData / navigator.appVersion / platform reveal — a classic spoofed-UA stealth plugin artefact.',
+    weight: 18,
+  },
+  'canvas-mismatch': {
+    id: 'canvas-mismatch',
+    label: 'Spoofed canvas fingerprint',
+    description: 'The client reported a canvas fingerprint that does not match the value the page actually computed, indicating a fingerprint-spoofing patch is active.',
+    weight: 16,
+  },
+  'captcha-bypass': {
+    id: 'captcha-bypass',
+    label: 'Bypassed proof-of-work challenge',
+    description: 'The trap served a proof-of-work field; it was missing, wrong, too old, or solved faster than a human could — automation submitted straight past it.',
+    weight: 18,
+  },
+  canary: {
+    id: 'canary',
+    label: 'Canary token triggered',
+    description: 'A hidden canary URL planted only for bots was requested. No human link points at it.',
+    weight: 30,
+  },
 };
 
 export const SIGNAL_LIST: SignalDef[] = Object.values(SIGNALS);

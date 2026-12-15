@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { powChallengeId } from '@/lib/honeypot';
 import { ingestEvent } from '@/lib/pipeline';
-import { allow } from '@/lib/ratelimit';
+import { checkRate } from '@/lib/ratelimit';
 import { ingestSchema, signalFingerprintSchema } from '@/lib/schemas';
 import { getStore } from '@/lib/store';
 import type { EventType } from '@/lib/types';
@@ -32,8 +33,28 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   const ip = clientIp(req);
-  if (!allow(`ingest:${ip}`, 300, 60_000)) {
-    return ok(NextResponse.json({ ok: false }, { status: 429 }));
+
+  // Reject obviously foreign cross-site browser posts. The honeypot page posts
+  // same-origin; sendBeacon and form posts carry Origin. Non-browser clients
+  // (curl, stealers) send no Origin and are allowed through.
+  const origin = req.headers.get('origin');
+  if (origin && origin !== 'null') {
+    try {
+      const oh = new URL(origin).host.toLowerCase();
+      const allowed = new Set<string>([req.nextUrl.host.toLowerCase()]);
+      const fh = req.headers.get('x-forwarded-host');
+      if (fh) allowed.add(fh.split(',')[0].trim().toLowerCase());
+      if (!allowed.has(oh)) {
+        return ok(NextResponse.json({ ok: false, error: 'cross-origin' }, { status: 403 }));
+      }
+    } catch {
+      return ok(NextResponse.json({ ok: false, error: 'cross-origin' }, { status: 403 }));
+    }
+  }
+
+  const rate = checkRate(`ingest:${ip}`, 300, 60_000);
+  if (!rate.ok) {
+    return ok(NextResponse.json({ ok: false }, { status: 429, headers: { 'Retry-After': String(rate.retryAfter) } }));
   }
 
   const contentType = (req.headers.get('content-type') || '').toLowerCase();
@@ -70,8 +91,14 @@ export async function POST(req: NextRequest) {
       data: {
         identity: typeof f.identity === 'string' ? f.identity.slice(0, 200) : undefined,
         secret: typeof f.secret === 'string' ? f.secret.slice(0, 200) : undefined,
-        via: 'form',
-        channel: 'direct-post',
+        via: typeof f.via === 'string' && f.via ? f.via.slice(0, 20) : 'form',
+        channel: typeof f.via === 'string' && f.via === 'form' ? 'page' : 'direct-post',
+        captcha: {
+          id: typeof f.captcha_id === 'string' ? f.captcha_id.slice(0, 64) : undefined,
+          nonce: typeof f.captcha_nonce === 'string' && f.captcha_nonce ? f.captcha_nonce.slice(0, 32) : undefined,
+          ms: f.captcha_ts !== undefined && f.captcha_ts !== '' ? Number(f.captcha_ts) : null,
+          present: typeof f.captcha_id === 'string' && f.captcha_id.length > 0,
+        },
         sid: 'form-' + Math.random().toString(36).slice(2, 10),
       },
     };
@@ -83,7 +110,7 @@ export async function POST(req: NextRequest) {
     const type: EventType = typeof flat.type === 'string' ? (flat.type as EventType) : 'visit';
     const identity = flat.identity ?? flat.username ?? flat.email ?? flat.login ?? undefined;
     const secret = flat.password ?? flat.pass ?? flat.secret ?? undefined;
-    const known = new Set(['slug', 'type', 'identity', 'username', 'email', 'login', 'password', 'pass', 'secret']);
+    const known = new Set(['slug', 'type', 'identity', 'username', 'email', 'login', 'password', 'pass', 'secret', 'captcha', 'captcha_id', 'captcha_nonce', 'captcha_ts']);
     const extras: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(flat)) {
       if (!known.has(k) && typeof v !== 'object') extras[k] = v;
@@ -96,6 +123,12 @@ export async function POST(req: NextRequest) {
         secret: typeof secret === 'string' ? secret.slice(0, 200) : undefined,
         via: identity !== undefined || secret !== undefined ? 'direct-post' : undefined,
         channel: 'direct-post',
+        captcha:
+          flat.captcha && typeof flat.captcha === 'object'
+            ? flat.captcha
+            : flat.captcha_id || flat.captcha_nonce
+              ? { id: flat.captcha_id, nonce: flat.captcha_nonce, ms: flat.captcha_ts !== undefined ? Number(flat.captcha_ts) : null, present: true }
+              : undefined,
         ...extras,
       },
     };
@@ -117,12 +150,39 @@ export async function POST(req: NextRequest) {
     if (typeof v === 'string' && v.length > 2000) data[k] = v.slice(0, 2000);
   }
 
+  // Proof-of-work details: carried either as data.captcha or flat fields.
+  const captchaRaw = (data.captcha && typeof data.captcha === 'object' ? data.captcha : null) as
+    | { id?: unknown; nonce?: unknown; ms?: unknown; present?: unknown }
+    | null;
+  const captcha = captchaRaw
+    ? {
+        id: typeof captchaRaw.id === 'string' ? captchaRaw.id : undefined,
+        nonce: typeof captchaRaw.nonce === 'string' && captchaRaw.nonce ? captchaRaw.nonce : undefined,
+        ms: typeof captchaRaw.ms === 'number' && Number.isFinite(captchaRaw.ms) ? captchaRaw.ms : null,
+        present: Boolean(captchaRaw.present),
+      }
+    : undefined;
+  delete data.captcha;
+
   try {
     const store = await getStore();
+    // Expected challenge id for captcha-enabled traps (current or previous minute bucket).
+    let expectedId: string | undefined;
+    if (parsed.data.slug) {
+      const trap = await store.getTrapBySlug(parsed.data.slug);
+      if (trap?.captcha) {
+        const now = Date.now();
+        const cur = powChallengeId(trap.slug, now);
+        const prev = powChallengeId(trap.slug, now - 60_000);
+        expectedId = captcha?.id && captcha.id === prev ? prev : cur;
+      }
+    }
     const result = await ingestEvent(store, req.headers, {
       slug: parsed.data.slug,
       type: parsed.data.type,
       data,
+      captcha: captcha ? { ...captcha, expectedId } : expectedId ? { expectedId } : undefined,
+      canaryKey: typeof (data as Record<string, unknown>).__canary === 'string' ? String((data as Record<string, unknown>).__canary) : undefined,
     });
     return ok(
       NextResponse.json({

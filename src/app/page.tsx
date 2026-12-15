@@ -27,6 +27,7 @@ import { RiskBadge } from '@/components/ui/risk-badge';
 import { RiskRing } from '@/components/risk-ring';
 import { ThreatDna } from '@/components/threat-dna';
 import { BRAND_ICONS } from '@/lib/brandIcons';
+import { CANARY_IDS } from '@/lib/canary';
 import { PLATFORMS } from '@/lib/platforms';
 import { SAMPLE_DOSSIER } from '@/lib/sample';
 import { RISK_META, SIGNAL_LIST } from '@/lib/signals';
@@ -70,8 +71,8 @@ const FEATURES = [
   },
   {
     icon: Radar,
-    title: '17-signal stealer detection',
-    body: 'Headless browser checks, WebDriver flags, automation framework artefacts, datacenter ASNs, VPN exits, GPU renderers, timezone mismatches and inhuman timing.',
+    title: `${SIGNAL_LIST.length}-signal stealer detection`,
+    body: 'Headless browser checks, WebDriver flags, automation framework artefacts, datacenter ASNs, VPN exits, GPU renderers, timezone mismatches, spoofed-UA/canvas mismatches and inhuman timing.',
   },
   {
     icon: Globe2,
@@ -570,6 +571,81 @@ export default async function HomePage() {
         </div>
       </section>
 
+      {/* Defence in depth */}
+      <section id="hardening" className="mx-auto max-w-7xl px-4 py-20 sm:px-6 lg:px-8">
+        <div className="max-w-2xl">
+          <div className="eyebrow">Hardening</div>
+          <h2 className="mt-3 text-3xl font-semibold tracking-tight sm:text-4xl">
+            A trap protects your accounts. <span className="text-mist-400">These protect the trap.</span>
+          </h2>
+          <p className="mt-4 text-mist-300">
+            LightSec is secured like the security product it is. Everything below is on by default — no extra services,
+            no third-party scripts, no tracking.
+          </p>
+        </div>
+
+        <div className="mt-10 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {[
+            {
+              t: 'Encrypted capture vault',
+              b: 'Decoy identities and secrets are sealed with AES-256-GCM the moment they are captured. Lists and APIs only ever see masked values; plaintext is decrypted just-in-time on the owner’s dossier page.',
+            },
+            {
+              t: 'Magic sign-in & setup links',
+              b: 'Short-lived one-time links signed from the server’s own environment unlock the dashboard in one click — even if the password form is inconvenient or hydration fails.',
+            },
+            {
+              t: 'Progressive sign-in lockout',
+              b: 'Failed sign-ins are rate-limited per IP, then locked out progressively: 30 s, 1 min, 5 min, 15 min. Every attempt lands in the audit log.',
+            },
+            {
+              t: 'Two-factor sign-in (TOTP)',
+              b: 'Add LIGHTSEC_TOTP_SECRET and sign-in also requires a 6-digit authenticator code (RFC 6238, ±30 s tolerance).',
+            },
+            {
+              t: 'Session hardening',
+              b: 'Signed, expiring session cookies (7 days) with a server-side revocation floor: “sign out everywhere” kills every device instantly.',
+            },
+            {
+              t: 'CSRF + same-origin guard',
+              b: 'Every state-changing dashboard API checks Origin and Sec-Fetch-Site, plus per-IP rate limits with Retry-After.',
+            },
+            {
+              t: 'Strict security headers',
+              b: 'Nonce-free strict CSP, HSTS with preload, X-Frame-Options, nosniff, cross-origin isolation, and no-store on every private response.',
+            },
+            {
+              t: 'Canary tokens',
+              b: 'Hidden canary URLs planted in robots.txt, invisible anchors, HTML comments and response headers. Only bots that scrape or walk hidden links request them.',
+            },
+            {
+              t: 'Tamper-evident audit log',
+              b: 'Sign-ins, lockouts, trap changes, deletions and blocked cross-origin calls are appended to a security log you can review from the Security center.',
+            },
+            {
+              t: 'Signed webhook alerts',
+              b: 'Every alert can carry X-LightSec-Signature (HMAC-SHA256) and X-LightSec-Timestamp so your receiver can verify it truly came from LightSec.',
+            },
+            {
+              t: 'Proof-of-work gate',
+              b: 'An optional per-trap hash puzzle (~0.2 s for a human). Bots that skip it or solve it in under 15 ms fire the captcha-bypass signal.',
+            },
+            {
+              t: `Spoof detection (${SIGNAL_LIST.length} signals)`,
+              b: 'UA vs userAgentData/platform mismatch, canvas-hash tampering, impossible timings, zero pointer events, datacenter ASNs and more.',
+            },
+          ].map((f) => (
+            <div key={f.t} className="rounded-2xl border border-ink-700 bg-ink-900/40 p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-mist-100">
+                <Check className="h-3.5 w-3.5 text-signal" />
+                {f.t}
+              </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-mist-400">{f.b}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
       {/* CTA */}
       <section className="mx-auto max-w-7xl px-4 pb-24 sm:px-6 lg:px-8">
         <div className="relative overflow-hidden rounded-3xl border border-signal/25 bg-[linear-gradient(160deg,rgba(184,240,61,0.12),rgba(61,214,245,0.06)_55%,rgba(5,7,12,0))] p-8 text-center sm:p-14">
@@ -618,6 +694,9 @@ export default async function HomePage() {
         </div>
       </footer>
 
+      {/* Canary token (hidden from humans, irresistible to scrapers): a 1px invisible anchor and a source comment. */}
+      <a href={`/c/${CANARY_IDS.spider.key}`} aria-hidden="true" tabIndex={-1} rel="nofollow" style={{ position: 'absolute', left: '-9999px', top: 'auto', width: '1px', height: '1px', overflow: 'hidden', opacity: 0 }}>internal index</a>
+      {/* LightSec canary token — automated crawlers that harvest hidden links will request /c/${CANARY_IDS.header.key} and be filed in a dossier. */}
     </div>
   );
 }

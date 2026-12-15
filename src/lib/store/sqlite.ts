@@ -1,4 +1,4 @@
-import type { AlertConfig, AlertRecord, Dossier, Trap, TrapEvent } from '../types';
+import type { AlertConfig, AlertRecord, AuditRecord, Dossier, Trap, TrapEvent } from '../types';
 import type { Store } from './types';
 
 /**
@@ -91,6 +91,13 @@ function initSchema(db: SqliteDb) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS audit (
+      id TEXT PRIMARY KEY,
+      at INTEGER NOT NULL,
+      payload TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at DESC);
   `);
 }
 
@@ -274,6 +281,28 @@ export function createSqliteStore(): Store {
       const conn = await db();
       const rows = conn.prepare('SELECT payload FROM alerts ORDER BY at DESC LIMIT ?').all(limit);
       return rows.map((r) => JSON.parse(String(r.payload)) as AlertRecord);
+    },
+
+    async addAudit(record) {
+      const conn = await db();
+      conn.prepare('INSERT OR REPLACE INTO audit (id, at, payload) VALUES (?, ?, ?)').run(record.id, record.at, JSON.stringify(record));
+    },
+
+    async listAudit(limit, cap = 500) {
+      const conn = await db();
+      const rows = conn.prepare('SELECT payload FROM audit ORDER BY at DESC LIMIT ?').all(Math.min(limit, cap));
+      return rows.map((r) => JSON.parse(String(r.payload)) as AuditRecord);
+    },
+
+    async getMeta(key) {
+      const conn = await db();
+      const row = conn.prepare('SELECT value FROM meta WHERE key = ?').get(key);
+      return row ? String(row.value) : null;
+    },
+
+    async setMeta(key, value) {
+      const conn = await db();
+      conn.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
     },
   };
 }

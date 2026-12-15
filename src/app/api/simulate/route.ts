@@ -1,6 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { requestIp } from '@/lib/intel';
-import { allow } from '@/lib/ratelimit';
+import { guardMutation } from '@/lib/api-guard';
 import { simulateSchema } from '@/lib/schemas';
 import { SCENARIOS, runScenario } from '@/lib/simulator';
 import { getStore } from '@/lib/store';
@@ -28,10 +27,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const ip = requestIp(req.headers);
-  if (!allow(`simulate:${ip}`, 40, 60_000)) {
-    return NextResponse.json({ ok: false, error: 'Slow down — simulator limit reached.' }, { status: 429, headers: NO_STORE });
-  }
+  const blocked = await guardMutation(req, { rateKey: 'simulate', limit: 40, windowMs: 60_000 });
+  if (blocked) return blocked;
 
   let body: unknown;
   try {
